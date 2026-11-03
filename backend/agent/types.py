@@ -34,6 +34,7 @@ class Trigger:
     continuity_pr: int = 0
     continuity_task_id: str = ""
     needs_code_change: bool = False
+    room_context: str = ''
     created_at: str = field(default_factory=now_iso)
 
 

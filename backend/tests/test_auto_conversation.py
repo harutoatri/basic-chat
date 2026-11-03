@@ -48,7 +48,7 @@ def test_model_selects_and_runs_independent_member_tasks(tmp_path):
             assert {p['replyTo'] for p in replies} == {first.id, second.id}
             assert {p['replyToUserId'] for p in replies} == {'alice', 'bob'}
             assert len(await runtime.store.history('room:main')) >= 2
-            assert all('Bob 怎么处理' not in str(call['messages']) for call in llm.worker_calls if 'Alice 怎么处理' in str(call['messages']))
+            assert all('Bob 怎么处理' not in str(call['messages']) for call in llm.worker_calls if '主动协助 alice' in str(call['messages']))
     asyncio.run(scenario())
 
 
@@ -73,3 +73,38 @@ def test_member_session_tool_access_is_scoped():
     assert can_read_thread(task, 'room-member:alice')
     assert not can_read_thread(task, 'room-member:bob')
     assert not can_read_thread(task, 'dm:bob')
+
+
+def test_decision_disables_thinking_to_preserve_output_budget(tmp_path):
+    class DecisionLLM(BaseLLM):
+        def __init__(self): self.thinking = None
+        async def stream(self, messages, *, thinking=None, **kwargs):
+            self.thinking = thinking
+            yield LLMEvent('final', result=LLMResult(content='{"reply":false}'))
+
+    async def scenario():
+        llm = DecisionLLM()
+        async with environment(tmp_path, llm) as (runtime, automation, db):
+            now = time.time()
+            await automation.configure({'autoReply': True}, 'admin', now=now)
+            await automation.observe(message(runtime, '项目登录应该如何设计？', now), now=now)
+            await asyncio.gather(*list(automation._decisions))
+            assert llm.thinking == 'disabled'
+    asyncio.run(scenario())
+
+
+def test_auto_assist_worker_receives_prior_public_context_but_not_private_chat(tmp_path):
+    async def scenario():
+        llm = ContextLLM()
+        async with environment(tmp_path, llm) as (runtime, automation, db):
+            now = time.time()
+            await automation.configure({'autoReply': True}, 'admin', now=now)
+            message(runtime, '项目决定使用方案 A', now, owner='alice')
+            message(runtime, 'PRIVATE_MARKER', now, owner='bob', channel='dm')
+            await automation.observe(message(runtime, '项目问题 这个方案有哪些缺点？', now, owner='alice'), now=now)
+            await asyncio.gather(*list(automation._decisions))
+            await asyncio.gather(*list(runtime._workers.values()))
+            prompt = str(llm.worker_calls[0]['messages'])
+            assert '项目决定使用方案 A' in prompt
+            assert 'PRIVATE_MARKER' not in prompt
+    asyncio.run(scenario())
